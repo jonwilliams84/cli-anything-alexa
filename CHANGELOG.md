@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.17.0] — 2026-11-28
+
+### Added — `echos sounds` / `echos set-default-sound`: per-Echo alarm / timer sounds
+
+alexapy wraps the Echo **notification-sound** surface — the catalog of sounds
+a speaker can play for an **Alarm** or a **Timer** (the "Alarms → sound"
+picker of the Alexa app), the current default per alert type, and the
+per-device write — but the harness exposed none of the three calls. This
+release wires all of them through `core/sounds.py` (pure helpers + thin
+static-call wrappers, the same shape as the 0.16.0 equalizer surface). It
+matters because the default sound is a *per-speaker setting* users tune once
+in the app and then never see again — and one line can now read or change it
+from a script.
+
+* `echos sounds [<device>] [--type alarm|timer]` — the read. The whole roster
+  by default (one catalog GET + one default GET per Echo), or one device's
+  full catalog with the current default marked `default: true`. A device
+  Amazon cannot answer for shows `None` rather than silently dropping out of
+  the roster — the catalog call rides on `softwareVersion` too, so a record
+  missing it cannot even be asked.
+* `echos set-default-sound <device> <sound> [--type alarm|timer]` — the
+  write (alarm by default). SOUND is matched by sound **id first**
+  (case-sensitive), then display name: ids only exist inside that Echo's
+  catalog, so the target is resolved against a **fresh** catalog read — never
+  a cached row (the same freshness rule the version-gated list edits follow).
+  A blank sound is refused before login, identically in dry-run and executed
+  mode; a name matching two ids is refused as ambiguous with both listed.
+* Dry-run by default (`--yes` to execute); the write is **verified by
+  re-read** with the harness-wide three-valued `ok` (`True` Amazon kept it /
+  `False` Amazon holds a different default / `None` could not check) —
+  alexapy's success bool only means a response existed.
+
+New module `core/sounds.py`; tests in `tests/test_sounds.py` (37 unit tests)
+and `tests/test_cli_sounds_paths.py` (11 CLI contracts, including the
+read → set → read workflow). Suite: 2013 → **2061** pass; coverage 97.3%
+against the 87% gate. No existing command changed behavior.
+
+
 ## [0.16.1] — 2026-11-17
 
 ### Fixed — TOTP login/topt broken by pyotp 2.10's 112-bit minimum secret

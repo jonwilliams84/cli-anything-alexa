@@ -260,6 +260,8 @@ Every command supports a global `--json` flag for clean machine-readable output.
 | `echos set-notification-volume <device> <0-100>` | Set that volume for one Echo (`--yes` to execute; verified by re-read) |
 | `echos equalizer [<device>]` | Per-Echo bass / mid / treble (-6..+6); the whole roster by default, `None` bands for a device with no equalizer |
 | `echos set-equalizer <device> --bass -6..6 --mid -6..6 --treble -6..6` | Set one Echo's bass/mid/treble — all three required (`--yes` to execute; verified by re-read) |
+| `echos sounds [<device>] [--type alarm\|timer]` | The alarm/timer sound catalog per Echo (read): a summary row per Echo, or the full catalog with the current default marked |
+| `echos set-default-sound <device> <sound> [--type alarm\|timer]` | Set an Echo's default alarm/timer sound by id or name (`--yes` to execute; verified by re-read) |
 | `echos background <url> [--device ...]` | Set an Echo Show's background to an https image URL (`--yes` to execute; non-https refused before login) |
 | `kids profiles` | List the Amazon Kids child profiles in the household (name, age, directedId) |
 | `kids status [<device>]` | Amazon Kids state per Echo — every Echo, or one named speaker |
@@ -667,6 +669,33 @@ means the verify read answered nothing, never a quiet pass.
 ```bash
 cli-anything-alexa echos equalizer --json
 cli-anything-alexa echos set-equalizer "Kitchen Echo" --bass 2 --mid 0 --treble -1 --yes
+```
+
+**Alarm / timer sounds.** Every Echo has its own catalog of sounds it can
+play for an **Alarm** or a **Timer** (the "Alarms → sound" picker of the
+Alexa app) and a default per alert type. `echos sounds` reads the whole
+roster — one summary row per Echo (a device Amazon cannot answer for shows
+`None` rather than disappearing) — or one device's full catalog with
+`echos sounds "Kitchen Echo"`; the current default is marked `default: true`.
+`--type timer` switches to the timer catalog.
+
+`echos set-default-sound` writes one device, defaulting to the **alarm**
+catalog (`--type timer` for timers). SOUND is matched by sound **id first**
+(ids are case-sensitive), then by display name — see the ids with
+`echos sounds DEVICE`. The target is resolved against a *fresh* catalog read
+(ids are only knowable from it, the same freshness rule the version-gated
+list edits follow), so a device record without `softwareVersion` is refused
+before anything is sent — the catalog call rides on it. Amazon answers the
+write with nothing useful, so the executed write **re-reads** the
+default-sound record and reports `ok` from what Amazon holds — `null` means
+the verify read answered nothing, never a quiet pass. Preview by default;
+`--yes` to execute.
+
+```bash
+cli-anything-alexa echos sounds --json
+cli-anything-alexa echos sounds "Kitchen Echo" --json
+cli-anything-alexa echos set-default-sound "Kitchen Echo" bd0001 --yes
+cli-anything-alexa echos set-default-sound "Kitchen Echo" "Bell" --type timer --yes
 ```
 
 **Per-appliance detail.** `devices capabilities` reads alexapy's own GraphQL

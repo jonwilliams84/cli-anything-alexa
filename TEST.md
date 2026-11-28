@@ -9,17 +9,47 @@ python -m pytest tests --cov=cli_anything --cov-fail-under=87 -q --durations=10 
   && bandit -r cli_anything/ -ll -x '*/tests/*,*/test_*.py,*/conftest.py'
 ```
 
-## Current state (after 0.16.0 refine, 2026-11-13)
+## Current state (after 0.17.0 refine, 2026-11-28)
 
-- **2003 tests pass**, 0 failures, in ~12 s (no live account, no network —
+- **2061 tests pass**, 0 failures, in ~13 s (no live account, no network —
   alexapy is mocked; the push-event websocket is driven by a fake
   `WebsocketEchoClient`, pure logic without it).
-- Coverage **97.2%** (gate: ≥87%). The 0.13.0 **push-event stream** wiring —
+- Coverage **97.3%** (gate: ≥87%). The 0.13.0 **push-event stream** wiring —
   `core/events.py` plus its `events status` / `events listen` CLI surface —
   is covered by `test_events.py` + `test_cli_events_paths.py` (module **96%**
   +); the CLI layer (`alexa_cli.py`) ~95%, the REPL skin ~97%,
-  `core/enroll.py` (0.15.0) **95%**, `core/equalizer.py` (0.16.0) **~100%**.
+  `core/enroll.py` (0.15.0) **95%**, `core/equalizer.py` (0.16.0) **~100%**,
+  `core/sounds.py` (0.17.0) **100%**.
 - Lint (`ruff check`), format (`ruff format --check`) and bandit (-ll): clean.
+
+## Added in 0.17.0 — `echos sounds` / `echos set-default-sound` (per-Echo alarm/timer sounds)
+
+alexapy wraps the Echo **notification-sound** surface — the alarm/timer sound
+a speaker plays: `get_notification_sounds` (the per-Echo catalog over
+`/api/notification/sounds`, which also rides on `softwareVersion`),
+`get_default_notification_sound` (the current default, per alert type) and
+`set_default_notification_sound` (the write) — but the harness exposed none of
+them. 0.17.0 wires all three as `echos sounds` (read; whole roster by default
+— one summary row per Echo, a device Amazon cannot answer for shows `None`
+rather than disappearing; one device by name/serial for the full catalog with
+the current default marked `default: true`) and `echos set-default-sound`
+(write; `--type alarm`/`--type timer` picks the catalog, sound matched by id
+first then display name; dry-run by default, `--yes` to execute, verified by
+re-read with the three-valued `ok`).
+
+New module `core/sounds.py` (pure helpers: `normalize_alert_type` /
+`flatten_sound` / `sound_rows` / `find_sound` / `observed_default` /
+`verify_default_sound` / `summary_row` / `detail`; wrappers `fetch_sounds` /
+`set_default_sound`, faked at `AlexaAPI`). Tests: `tests/test_sounds.py`
+(37 unit tests — alert-type validation, the nested/flat `soundId` shapes,
+id-then-name resolution with ambiguous/unknown/blank refusals, verify
+semantics, roster-vs-detail reads, the write path) and
+`tests/test_cli_sounds_paths.py` (11 CLI contracts — roster read,
+single-device read, `--type` pass-through, dry-run preview, `--yes`
+execution, blank sound refused before login with and without `--yes`, and
+the read → set → read workflow). Suite: 2013 → **2061** pass; coverage 97.3%
+(gate unchanged ≥87%).
+
 
 ## Added in 0.16.0 — `echos equalizer` / `echos set-equalizer` (per-Echo bass/mid/treble)
 
