@@ -37,6 +37,7 @@ from cli_anything.alexa.core import scenes as scenes_core
 from cli_anything.alexa.core import sequences as sequences_core
 from cli_anything.alexa.core import session as session_core
 from cli_anything.alexa.core import smarthome as smarthome_core
+from cli_anything.alexa.core import sounds as sounds_core
 from cli_anything.alexa.core.formatting import render_table
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
@@ -46,7 +47,7 @@ def _resolve_version() -> str:
     try:
         return _pkg_version("cli-anything-alexa")
     except PackageNotFoundError:
-        return "0.16.1+unknown"
+        return "0.17.0+unknown"
 
 
 __version__ = _resolve_version()
@@ -1871,6 +1872,75 @@ def echos_set_equalizer(ctx, target, bass, mid, treble, yes):
         ctx,
         _run(ctx, equalizer_core.set_equalizer_bands(login, target, bass, mid, treble)),
     )
+
+
+# ──────────────────────────────────────────────────── notification sounds
+
+
+@echos.command("sounds")
+@click.argument("device", required=False)
+@click.option(
+    "--type",
+    "alert_type",
+    type=click.Choice(["alarm", "timer"]),
+    default="alarm",
+    show_default=True,
+    help="Alarm or Timer sounds",
+)
+@click.pass_context
+def echos_sounds(ctx, device, alert_type):
+    """Show the alarm/timer sounds an Echo can play, and the current default.
+
+    The "Alarms → sound" picker of the Alexa app.  The whole roster by
+    default — one summary row per Echo (a device Amazon cannot answer for
+    shows `None` rather than disappearing); name a device (or serial) for its
+    full catalog, the current default marked `default: true`.
+    """
+    login = _login(ctx)
+    emit(ctx, _run(ctx, sounds_core.fetch_sounds(login, device, alert_type)))
+
+
+@echos.command("set-default-sound")
+@click.argument("device")
+@click.argument("sound")
+@click.option(
+    "--type",
+    "alert_type",
+    type=click.Choice(["alarm", "timer"]),
+    default="alarm",
+    show_default=True,
+    help="Alarm or Timer sounds",
+)
+@click.option("--yes", is_flag=True, default=False, help="Required to execute")
+@click.pass_context
+def echos_set_default_sound(ctx, device, sound, alert_type, yes):
+    """Set the default alarm/timer sound on DEVICE to SOUND (id or name).
+
+    `--type` picks between the alarm and timer catalogs (alarm is the
+    default).  SOUND is matched by sound id first, then by display name —
+    see the ids with `echos sounds DEVICE`.  Amazon answers the write with
+    nothing useful, so the executed write re-reads the default-sound record
+    and reports `ok` from what Amazon holds.
+    """
+    # Refuse a blank sound before touching the network, identically with and
+    # without --yes (the harness-wide rule); a name that matches nothing in
+    # the catalog is refused after the catalog read, by the core.
+    if not (sound or "").strip():
+        _abort("a sound is required — see `echos sounds <device>` for the catalog")
+    login = _login(ctx)
+    if not yes:
+        emit(
+            ctx,
+            {
+                "dry_run": True,
+                "device": device,
+                "sound": sound,
+                "type": alert_type,
+                "hint": "re-run with --yes to execute",
+            },
+        )
+        return
+    emit(ctx, _run(ctx, sounds_core.set_default_sound(login, device, sound, alert_type)))
 
 
 # ──────────────────────────────────────────────────────── amazon kids

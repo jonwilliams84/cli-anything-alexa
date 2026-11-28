@@ -128,6 +128,16 @@ Every command takes `--json`.
   default; bad bands are refused before login. The write re-reads the
   equalizer and reports `ok` from what Amazon holds — `null` means "could not
   check", not success.
+- `echos sounds [<device>] [--type alarm|timer]` — the sound catalog that Echo
+  can play for an **Alarm** or a **Timer** (the app's "Alarms → sound" picker).
+  Whole roster by default — one summary row per Echo (a device Amazon cannot
+  answer for shows `None` rather than disappearing); name a device for its
+  full catalog with the current default marked `default: true`.
+- `echos set-default-sound <device> <sound> [--type alarm|timer]` (`--yes`) —
+  set the default sound on one Echo. SOUND is matched by sound **id** first
+  (case-sensitive), then display name — see the ids with `echos sounds
+  DEVICE`. Dry-run by default. The write is verified by re-read and reports
+  `ok` — `null` means "could not check", not success.
 - `auth whoami` — who the saved cookie is actually logged in as (customer id,
   name, email, Prime Music). `auth status` validates the **cookie**; `whoami`
   validates that it still buys an **account**, and exits non-zero if not.
