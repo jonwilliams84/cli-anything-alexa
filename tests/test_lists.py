@@ -416,3 +416,342 @@ def test_high_level_unknown_list_refuses():
     with _capture_request(LISTS_PAYLOAD):
         with pytest.raises(ValueError, match="no Alexa list matching"):
             _run(lists.set_checked(MagicMock(), "nope", "milk", True))
+
+
+# ── whole-list management (0.18.0): pure helpers ─────────────────────────
+
+CREATE_ENVELOPE = {
+    "listInfo": {
+        "listId": "amzn1.list.CUSTOM.10",
+        "listType": "CUSTOM",
+        "listName": "Groceries",
+        "listStatus": "ACTIVE",
+    },
+    "version": 2,
+    "totalActiveItemsCount": 4,
+}
+
+
+def test_build_list_create_payload_custom_list_and_aggregate():
+    payload = lists.build_list_create_payload("Groceries")
+    assert payload["listName"] == "Groceries"
+    assert payload["listAttributesToAggregate"] == [{"type": "totalActiveItemsCount"}]
+
+
+@pytest.mark.parametrize("name", ["", "   ", None, 42])
+def test_build_list_create_payload_blank_refused(name):
+    with pytest.raises(ValueError, match="list name is required"):
+        lists.build_list_create_payload(name)
+
+
+def test_build_list_attributes_update_rename_archive_both():
+    assert lists.build_list_attributes_update(new_name="X") == {
+        "listAttributesToUpdate": [{"type": "listName", "value": "X"}]
+    }
+    assert lists.build_list_attributes_update(archived=True) == {
+        "listAttributesToUpdate": [{"type": "listStatus", "value": "ARCHIVED"}]
+    }
+    assert lists.build_list_attributes_update(archived=False) == {
+        "listAttributesToUpdate": [{"type": "listStatus", "value": "ACTIVE"}]
+    }
+    assert lists.build_list_attributes_update(new_name="X", archived=True) == {
+        "listAttributesToUpdate": [
+            {"type": "listName", "value": "X"},
+            {"type": "listStatus", "value": "ARCHIVED"},
+        ]
+    }
+
+
+def test_build_list_attributes_update_nothing_to_change_refuses():
+    with pytest.raises(ValueError, match="nothing to change"):
+        lists.build_list_attributes_update()
+
+
+def test_build_list_attributes_update_blank_name_refused():
+    with pytest.raises(ValueError, match="non-empty"):
+        lists.build_list_attributes_update(new_name="  ")
+
+
+def test_build_list_attributes_update_junk_archived_refused():
+    with pytest.raises(ValueError, match="boolean"):
+        lists.build_list_attributes_update(archived="yes")
+
+
+def test_observed_version_top_level_then_nested():
+    assert lists.observed_version({"version": 7, "listInfo": {"listId": "a"}}) == 7
+    assert lists.observed_version({"listInfo": {"listId": "a", "version": 12}}) == 12
+    assert lists.observed_version({"listInfo": {"listId": "a", "version": " 12 "}}) == "12"
+
+
+def test_observed_version_none_when_absent_or_junk():
+    assert lists.observed_version({"listInfo": {"listId": "a"}}) is None
+    assert lists.observed_version(None) is None
+    assert lists.observed_version({"version": True}) is None
+    assert lists.observed_version({"version": "   "}) is None
+
+
+def test_list_detail_flattens_envelope_with_status_count_version():
+    row = lists.list_detail(CREATE_ENVELOPE)
+    assert row == {
+        "id": "amzn1.list.CUSTOM.10",
+        "name": "Groceries",
+        "type": "custom",
+        "archived": False,
+        "status": "active",
+        "count": 4,
+        "version": 2,
+    }
+
+
+def test_list_detail_archived_flag_from_list_status():
+    row = lists.list_detail(
+        {
+            "version": 3,
+            "listInfo": {
+                "listId": "amzn1.list.CUSTOM.11",
+                "listType": "CUSTOM",
+                "listName": "Old",
+                "listStatus": "ARCHIVED",
+            },
+        }
+    )
+    assert row["archived"] is True
+    assert row["status"] == "archived"
+
+
+def test_list_detail_defaults_and_survives_junk():
+    row = lists.list_detail({"listInfo": {"listId": "b", "listName": "B"}})
+    assert row["archived"] is False and row["status"] == "active"
+    assert row["count"] is None and row["version"] is None
+    assert lists.list_detail(None) is None
+    assert lists.list_detail({"listInfo": {"listName": "no id"}}) is None
+
+
+def test_verify_name_in_roster_matches_normalized_never_raises():
+    rows = lists.list_rows(LISTS_PAYLOAD)
+    assert lists._verify_name_in_roster(" weekend ", rows)["id"] == "amzn1.list.CUSTOM.9"
+    assert lists._verify_name_in_roster("nope", rows) is None
+    # a duplicate name must NOT raise here (unlike find_list)
+    dup = rows + [{"id": "amzn1.list.CUSTOM.10", "name": "Weekend", "type": "custom"}]
+    assert lists._verify_name_in_roster("Weekend", dup)["id"] in {
+        "amzn1.list.CUSTOM.9",
+        "amzn1.list.CUSTOM.10",
+    }
+
+
+# ── whole-list management (0.18.0): network wrappers ─────────────────────
+
+
+@contextlib.contextmanager
+def _capture_routes(routes):
+    """Patch _static_request with a (method, path)->body routing fake.
+
+    ``routes`` maps ``(method, path)`` to a response body; unlisted calls get
+    an empty 200 JSON object. Captures every call for assertions.
+    """
+    calls = []
+
+    async def fake(method, login, path, data=None, query=None, sub_domain=None):
+        calls.append(
+            {"method": method, "path": path, "data": data, "query": query, "sub": sub_domain}
+        )
+        body = routes.get((method, path), {})
+        return _mock_response(body)
+
+    with patch("alexapy.AlexaAPI._static_request", new=fake) as mock:
+        yield mock, calls
+
+
+ROUTES_SHOW = {
+    ("post", "/alexashoppinglists/api/v2/lists/fetch"): LISTS_PAYLOAD,
+    (
+        "post",
+        "/alexashoppinglists/api/v2/lists/amzn1.list.CUSTOM.9/fetch",
+    ): CREATE_ENVELOPE,
+}
+
+
+def test_fetch_list_rides_the_www_subdomain():
+    with _capture_routes(ROUTES_SHOW) as (_, calls):
+        _run(lists.fetch_list(MagicMock(), "amzn1.list.CUSTOM.9"))
+    call = calls[0]
+    assert call["sub"] == "www"
+    assert call["data"] == {"listAttributesToAggregate": [{"type": "totalActiveItemsCount"}]}
+
+
+def test_show_list_resolves_by_name_and_flattens_the_envelope():
+    with _capture_routes(ROUTES_SHOW):
+        out = _run(lists.show_list(MagicMock(), "Weekend"))
+    assert out["list"] == "Groceries"  # the envelope carries the authoritative name
+    assert out["id"] == "amzn1.list.CUSTOM.10"
+    assert out["version"] == 2 and out["count"] == 4 and out["archived"] is False
+
+
+def test_show_list_unknown_refuses():
+    with _capture_routes(ROUTES_SHOW):
+        with pytest.raises(ValueError, match="no Alexa list matching"):
+            _run(lists.show_list(MagicMock(), "nope"))
+
+
+def test_show_list_bad_envelope_raises_runtime_error():
+    routes = {**ROUTES_SHOW, ("post", "/alexashoppinglists/api/v2/lists/amzn1.list.CUSTOM.9/fetch"): {}}
+    with _capture_routes(routes):
+        with pytest.raises(RuntimeError, match="no listInfo"):
+            _run(lists.show_list(MagicMock(), "Weekend"))
+
+
+def test_create_list_posts_payload_and_verifies_in_a_fresh_roster():
+    roster = {
+        "listInfoList": (LISTS_PAYLOAD["listInfoList"] + [
+            # note: Amazon echoes the name verbatim, not the trimmed input
+            {"listId": "amzn1.list.CUSTOM.10", "listType": "CUSTOM", "listName": "Groceries"}
+        ])
+    }
+    routes = {("post", "/alexashoppinglists/api/v2/lists/fetch"): roster}
+    with _capture_routes(routes) as (_, calls):
+        out = _run(lists.create_list(MagicMock(), " Groceries "))
+    create = next(c for c in calls if c["path"] == "/alexashoppinglists/api/v2/lists")
+    assert create["method"] == "post" and create["sub"] == "www"
+    assert create["data"]["listName"] == "Groceries"
+    assert out == {
+        "created": "Groceries",
+        "verified": True,
+        "list": "Groceries",
+        "listId": "amzn1.list.CUSTOM.10",
+    }
+
+
+def test_create_list_reports_none_when_roster_has_not_caught_up():
+    with _capture_routes({}):  # roster stays empty after the create
+        out = _run(lists.create_list(MagicMock(), "Groceries"))
+    assert out["verified"] is None  # deliberately not False — see the docstring
+
+
+def test_edit_list_puts_the_version_gate_and_pins_ok():
+    routes = {
+        **ROUTES_SHOW,
+        # the verify re-read answers the NEW name — Amazon kept the edit
+        (
+            "post",
+            "/alexashoppinglists/api/v2/lists/amzn1.list.CUSTOM.9/fetch",
+        ): {
+            "version": 3,
+            "listInfo": {
+                "listId": "amzn1.list.CUSTOM.9",
+                "listType": "CUSTOM",
+                "listName": "Food",
+            },
+        },
+    }
+    with _capture_routes(routes) as (_, calls):
+        out = _run(lists.edit_list(MagicMock(), "Weekend", new_name="Food"))
+    put = next(c for c in calls if c["method"] == "put")
+    assert put["path"] == "/alexashoppinglists/api/v2/lists/amzn1.list.CUSTOM.9"
+    assert put["query"] == {"version": 3}  # the version as read, gate honoured
+    assert put["data"] == {"listAttributesToUpdate": [{"type": "listName", "value": "Food"}]}
+    assert out["ok"] is True and out["version"] == 3
+
+
+def test_edit_list_reports_false_when_the_re_read_disagrees():
+    routes = {
+        **ROUTES_SHOW,
+        ("post", "/alexashoppinglists/api/v2/lists/amzn1.list.CUSTOM.10/fetch"): CREATE_ENVELOPE,
+    }
+    with _capture_routes(routes):  # re-read still answers the OLD name
+        out = _run(lists.edit_list(MagicMock(), "Weekend", new_name="Food"))
+    assert out["ok"] is False
+
+
+def test_edit_list_ok_none_when_the_re_read_shows_no_list_info():
+    # the pre-write envelope HAS a version; the verify re-read answers no
+    # listInfo at all — a state change, so a path-keyed route cannot express it.
+    fetches = [CREATE_ENVELOPE, {}]
+
+    async def fake(method, login, path, data=None, query=None, sub_domain=None):
+        body = fetches.pop(0) if "CUSTOM.9/fetch" in path else LISTS_PAYLOAD
+        return _mock_response(body)
+
+    with patch("alexapy.AlexaAPI._static_request", new=fake):
+        out = _run(lists.edit_list(MagicMock(), "Weekend", archived=True))
+    assert out["ok"] is None
+
+
+def test_edit_list_refuses_when_the_envelope_has_no_version():
+    routes = {
+        **ROUTES_SHOW,
+        ("post", "/alexashoppinglists/api/v2/lists/amzn1.list.CUSTOM.9/fetch"): {
+            "listInfo": {"listId": "amzn1.list.CUSTOM.9"}
+        },
+    }
+    with _capture_routes(routes):
+        with pytest.raises(RuntimeError, match="no version to gate"):
+            _run(lists.edit_list(MagicMock(), "Weekend", new_name="Food"))
+
+
+def test_edit_list_unknown_refuses_and_never_writes():
+    with _capture_routes(ROUTES_SHOW) as (_, calls):
+        with pytest.raises(ValueError, match="no Alexa list matching"):
+            _run(lists.edit_list(MagicMock(), "nope", new_name="X"))
+    assert not [c for c in calls if c["method"] in ("put", "delete")]
+
+
+def test_edit_list_empty_change_refuses():
+    with _capture_routes(ROUTES_SHOW) as (_, calls):
+        with pytest.raises(ValueError, match="nothing to change"):
+            _run(lists.edit_list(MagicMock(), "Weekend"))
+    assert not [c for c in calls if c["method"] == "put"]
+
+
+def test_delete_list_gates_on_version_and_verifies_absence():
+    # roster read (with Weekend) -> version envelope -> DELETE -> roster
+    # re-read (Weekend GONE): the absence IS the verify.
+    post_rosters = [LISTS_PAYLOAD, {"listInfoList": []}]
+
+    async def fake(method, login, path, data=None, query=None, sub_domain=None):
+        assert sub_domain == "www"
+        if method == "post" and path.endswith("/lists/fetch"):
+            return _mock_response(post_rosters.pop(0))
+        if method == "post" and path.endswith("/fetch"):
+            return _mock_response(CREATE_ENVELOPE)  # version 2, gate material
+        return _mock_response({})
+
+    captured = []
+
+    def shim(method, login, path, data=None, query=None, sub_domain=None):
+        captured.append((method, path, query))
+        return fake(method, login, path, data=data, query=query, sub_domain=sub_domain)
+
+    with patch("alexapy.AlexaAPI._static_request", new=shim):
+        out = _run(lists.delete_list(MagicMock(), "Weekend"))
+    dele = [c for c in captured if c[0] == "delete"]
+    assert len(dele) == 1
+    assert dele[0][1] == "/alexashoppinglists/api/v2/lists/amzn1.list.CUSTOM.9"
+    assert dele[0][2] == {"version": 2}  # the version as read, gate honoured
+    assert out["deleted"] is True and out["verified"] is True
+
+
+def test_delete_list_reports_false_when_still_listed():
+    # the DELETE answers 200 but the roster re-read STILL lists it — the only
+    # truthful answer is verified=False (Amazon did not delete it).
+    async def fake(method, login, path, data=None, query=None, sub_domain=None):
+        if method == "post" and path.endswith("/lists/fetch"):
+            return _mock_response(LISTS_PAYLOAD)
+        if method == "post" and path.endswith("/fetch"):
+            return _mock_response(CREATE_ENVELOPE)
+        return _mock_response({})
+
+    with patch("alexapy.AlexaAPI._static_request", new=fake):
+        out = _run(lists.delete_list(MagicMock(), "Weekend"))
+    assert out["deleted"] is True and out["verified"] is False
+
+
+def test_delete_list_refuses_when_envelope_has_no_version():
+    routes = {
+        **ROUTES_SHOW,
+        ("post", "/alexashoppinglists/api/v2/lists/amzn1.list.CUSTOM.9/fetch"): {
+            "listInfo": {"listId": "amzn1.list.CUSTOM.9"}
+        },
+    }
+    with _capture_routes(routes):
+        with pytest.raises(RuntimeError, match="no version to gate"):
+            _run(lists.delete_list(MagicMock(), "Weekend"))

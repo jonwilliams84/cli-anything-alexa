@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.18.0] — 2026-12-08
+
+- Updated `claude.md`, `readme.md`, `test.md`, `cli_anything/alexa/alexa_cli.py`, `cli_anything/alexa/core/lists.py`, `tests/test_cli_lists_paths.py` and 2 more. (11 files changed, 1122 insertions(+), 15 deletions(-))
+
 ## [0.17.0] — 2026-11-28
 
 ### Added — `echos sounds` / `echos set-default-sound`: per-Echo alarm / timer sounds
