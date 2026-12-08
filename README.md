@@ -286,6 +286,10 @@ Every command supports a global `--json` flag for clean machine-readable output.
 | `notifications snooze <id\|label> [--minutes N]` | Push an alarm/reminder further out — default 9 min, Amazon's own snooze (`--yes`) |
 | `notifications delete <id>` | Delete a notification (`--yes` to execute) |
 | `lists list` | The account's lists — shopping, to-do, custom (id, name, type) |
+| `lists show <list>` | One list's detail (id, type, archived, version, active-item count) |
+| `lists create <name>` | Create a custom list (`--yes` to execute) |
+| `lists set <list> [--name <new>] [--archive\|--unarchive]` | Rename / archive / restore a whole list (`--yes` to execute) |
+| `lists delete <list>` | Delete a WHOLE list, items and all (`--yes` to execute) |
 | `lists items <list> [--limit N] [--pages N] [--status active\|complete] [--contains text]` | Items in a list, paged + filtered |
 | `lists add <list> <text>...` | Add items to a list (by name or id; `--yes` to execute) |
 | `lists check\|uncheck <list> <item>` | Mark an item complete / re-open it (by name or id; `--yes`) |
@@ -879,6 +883,10 @@ alexapy's session helper with the right subdomain. Items are addressed by
 
 ```bash
 cli-anything-alexa lists list --json                     # shopping / to-do / custom
+cli-anything-alexa lists show Groceries --json           # one list: type, archived, version, count
+cli-anything-alexa lists create Groceries --yes          # a new custom list
+cli-anything-alexa lists set Groceries --name Pantry --yes  # rename (or --archive / --unarchive)
+cli-anything-alexa lists delete Groceries --yes          # whole list, items and all
 cli-anything-alexa lists items Shopping                  # what's on the list
 cli-anything-alexa lists items Shopping --status active  # or --complete / --contains tea
 cli-anything-alexa lists add Shopping "Oat milk" "Tea" --yes
@@ -905,6 +913,20 @@ Three API traits are baked in:
 
 Ambiguity is refused, never guessed: two custom lists with the same name (or
 two items with the same name) abort with the ids to pick from.
+
+**Whole lists** (0.18.0) ride the same host one level up, the app's list
+buttons: `lists create <name>` (POST), `lists show <list>` (the per-list
+envelope — type, archived flag, current version, active-item count), `lists
+set <list> --name <new> --archive` / `--unarchive` (rename + archive, PUT) and
+`lists delete <list>` (DELETE). The list edits are version-gated too — the
+version comes from a fresh `/<id>/fetch` read, pinned in the dry-run preview —
+and verified by re-read: rename/archive report the harness-wide three-valued
+`ok` from what Amazon holds afterwards, `delete` reports absence from a fresh
+roster. Created lists report `verified: true` when the roster lists the new
+name and `null` when it hasn't caught up yet (never a premature `false`). Two
+caveats the API imposes: an archived list may drop out of the roster (pass the
+list id to `lists set --unarchive` it), and `lists set`/`lists delete` refuse
+when Amazon exposes no version to gate on.
 
 ### Account & device introspection
 

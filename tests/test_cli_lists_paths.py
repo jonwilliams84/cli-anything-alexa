@@ -210,3 +210,164 @@ def test_item_edit_unknown_item_refuses_after_list_read():
             result = _invoke(["--json", "lists", "check", "Shopping", "milk"])
     assert result.exit_code != 0
     assert "no item matching" in result.output
+
+
+# ── whole-list management (0.18.0): create / show / set / delete ──────────
+
+ENVELOPE = {
+    "listInfo": {
+        "listId": "amzn1.list.CUSTOM.9",
+        "listType": "CUSTOM",
+        "listName": "Weekend",
+        "listStatus": "ACTIVE",
+    },
+    "version": 2,
+}
+
+
+# reads
+
+
+def test_lists_show_emits_the_detail_row():
+    detail = {"list": "Weekend", "listId": "amzn1.list.CUSTOM.9", "version": 2, "count": 1}
+    with _stub_run(return_value=detail) as mock_run:
+        parsed = json.loads(_json_invoke(["lists", "show", "Weekend"]).output)
+    assert parsed["listId"] == "amzn1.list.CUSTOM.9"
+    assert parsed["version"] == 2
+    coro = mock_run.call_args[0][1]
+    assert coro.__name__ == "show_list"
+
+
+def test_lists_create_previews_without_yes_and_without_a_read():
+    with _stub_run() as mock_run:
+        parsed = json.loads(_json_invoke(["lists", "create", "Groceries"]).output)
+    assert parsed["dry_run"] is True
+    assert parsed["would_create"] == "Groceries"
+    assert parsed["payload"] == {
+        "listName": "Groceries",
+        "listAttributesToAggregate": [{"type": "totalActiveItemsCount"}],
+    }
+    assert "--yes" in parsed["hint"]
+    assert mock_run.call_count == 0  # nothing needs reading to preview a create
+
+
+def test_lists_create_executes_on_yes():
+    with _patched("create_list", {"created": "Groceries", "verified": True}) as patched:
+        with _stub_run(return_value={"created": "Groceries", "verified": True}) as mock_run:
+            parsed = json.loads(_json_invoke(["lists", "create", "Groceries", "--yes"]).output)
+    assert parsed["verified"] is True
+    # the payload name (already trimmed by the pure builder) is what goes out
+    assert patched.call_args[0][1] == "Groceries"
+    assert mock_run.call_count == 1
+
+
+def test_lists_create_blank_name_refused_before_anything_else():
+    with _stub_run() as mock_run:
+        result = _invoke(["--json", "lists", "create", "   "])
+    assert result.exit_code != 0
+    assert "list name is required" in result.output
+    assert mock_run.call_count == 0
+
+
+# set (rename / archive)
+
+
+def test_lists_set_previews_rename_with_the_pinned_version():
+    with _stub_run(side_effects=[LIST_ROWS, ENVELOPE]) as mock_run:
+        parsed = json.loads(_json_invoke(["lists", "set", "Weekend", "--name", "Food"]).output)
+    assert parsed["dry_run"] is True
+    assert parsed["listId"] == "amzn1.list.CUSTOM.9"
+    assert parsed["version"] == 2  # exactly what a --yes re-run would send
+    assert parsed["would_rename"] == "Food"
+    assert parsed["payload"] == {"listAttributesToUpdate": [{"type": "listName", "value": "Food"}]}
+    assert "--yes" in parsed["hint"]
+    assert mock_run.call_count == 2  # roster read + version read; nothing written
+
+
+def test_lists_set_previews_archive():
+    with _stub_run(side_effects=[LIST_ROWS, ENVELOPE]):
+        parsed = json.loads(_json_invoke(["lists", "set", "Weekend", "--archive"]).output)
+    assert parsed["would_archive"] is True
+    assert parsed["payload"] == {"listAttributesToUpdate": [{"type": "listStatus", "value": "ARCHIVED"}]}
+
+
+def test_lists_set_executes_rename_and_archive_on_yes():
+    result = {"list": "Weekend", "listId": "amzn1.list.CUSTOM.9", "version": 2, "ok": True}
+    with _patched("edit_list", result) as patched:
+        with _stub_run(side_effects=[LIST_ROWS, ENVELOPE, result]):
+            parsed = json.loads(
+                _json_invoke(["lists", "set", "Weekend", "--name", "Food", "--archive", "--yes"]).output
+            )
+    assert parsed["ok"] is True
+    assert patched.call_count == 1
+    assert patched.call_args[0][1] == "Weekend"
+    assert patched.call_args[1] == {"new_name": "Food", "archived": True}
+
+
+def test_lists_set_unarchive_sends_active():
+    with _patched("edit_list", {"ok": None}) as patched:
+        with _stub_run(side_effects=[LIST_ROWS, ENVELOPE, {"ok": None}]):
+            _json_invoke(["lists", "set", "Weekend", "--unarchive", "--yes"])
+    assert patched.call_args[1] == {"new_name": None, "archived": False}
+
+
+def test_lists_set_flags_archive_and_unarchive_are_exclusive():
+    with _stub_run() as mock_run:
+        result = _invoke(["--json", "lists", "set", "Weekend", "--archive", "--unarchive"])
+    assert result.exit_code != 0
+    assert "exclusive" in result.output
+    assert mock_run.call_count == 0
+
+
+def test_lists_set_nothing_to_change_refuses():
+    with _stub_run() as mock_run:
+        result = _invoke(["--json", "lists", "set", "Weekend"])
+    assert result.exit_code != 0
+    assert "nothing to change" in result.output
+    assert mock_run.call_count == 0
+
+
+def test_lists_set_unknown_list_refuses():
+    with patch("cli_anything.alexa.alexa_cli._login", return_value=MagicMock()):
+        with _stub_run(side_effects=[LIST_ROWS]):
+            result = _invoke(["--json", "lists", "set", "Nope", "--name", "X"])
+    assert result.exit_code != 0
+    assert "no Alexa list matching" in result.output
+
+
+# delete (whole list)
+
+
+def test_lists_delete_previews_without_yes():
+    with _stub_run(side_effects=[LIST_ROWS, ENVELOPE]) as mock_run:
+        parsed = json.loads(_json_invoke(["lists", "delete", "Weekend"]).output)
+    assert parsed["dry_run"] is True
+    assert parsed["list"] == "Weekend"
+    assert parsed["version"] == 2
+    assert "--yes" in parsed["hint"]
+    assert mock_run.call_count == 2
+
+
+def test_lists_delete_executes_on_yes():
+    result = {"list": "Weekend", "listId": "amzn1.list.CUSTOM.9", "deleted": True, "verified": True}
+    with _patched("delete_list", result) as patched:
+        with _stub_run(side_effects=[LIST_ROWS, ENVELOPE, result]):
+            parsed = json.loads(_json_invoke(["lists", "delete", "Weekend", "--yes"]).output)
+    assert parsed["verified"] is True
+    assert patched.call_args[0][1] == "Weekend"
+
+
+def test_lists_delete_unknown_list_refuses():
+    with patch("cli_anything.alexa.alexa_cli._login", return_value=MagicMock()):
+        with _stub_run(side_effects=[LIST_ROWS]):
+            result = _invoke(["--json", "lists", "delete", "Nope"])
+    assert result.exit_code != 0
+    assert "no Alexa list matching" in result.output
+
+
+def test_lists_delete_versionless_envelope_refuses():
+    with patch("cli_anything.alexa.alexa_cli._login", return_value=MagicMock()):
+        with _stub_run(side_effects=[LIST_ROWS, {}]):
+            result = _invoke(["--json", "lists", "delete", "Weekend"])
+    assert result.exit_code != 0
+    assert "no version to gate" in result.output

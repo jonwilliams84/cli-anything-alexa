@@ -47,7 +47,7 @@ def _resolve_version() -> str:
     try:
         return _pkg_version("cli-anything-alexa")
     except PackageNotFoundError:
-        return "0.17.0+unknown"
+        return "0.18.0+unknown"
 
 
 __version__ = _resolve_version()
@@ -2564,11 +2564,14 @@ def notifications_delete(ctx, notification_id, yes):
 
 @cli.group()
 def lists():
-    """Alexa shopping & to-do lists (read + add/check/rename/remove items).
+    """Alexa shopping & to-do lists (items AND whole lists).
 
     LIST is a list name (e.g. "Shopping", a custom list) or its id — resolve
     with `lists list`. Items are named or by id; every write is dry-run by
-    default and verified by re-reading the list.
+    default and verified by re-reading the list. Whole-list management:
+    `lists create` / `show` / `set` (rename, archive) / `delete` — the app's
+    list buttons; the item-level ones remain `add`/`check`/`uncheck`/`rename`/
+    `remove`.
     """
 
 
@@ -2757,6 +2760,123 @@ def _lists_item_edit(ctx, list_ref, item_ref, yes, checked=None, new_name=None):
         emit(ctx, _run(ctx, lists_core.rename_item(login, list_ref, item_ref, new_name)))
     else:
         emit(ctx, _run(ctx, lists_core.set_checked(login, list_ref, item_ref, checked)))
+
+
+# ── whole-list management (create / show / set / delete, 0.18.0) ────────────
+
+
+def _lists_list_preview(ctx, login, list_ref):
+    """Resolve a whole list + read its current write-gating version.
+
+    The version on the preview is the one a --yes re-run will send: list
+    edits are version-gated like the item edits, so the dry-run pins exactly
+    what the write would carry.
+    """
+    rows = _run(ctx, lists_core.list_lists(login))
+    lst = lists_core.find_list(rows, list_ref)
+    if not lst:
+        _abort(f"no Alexa list matching {list_ref!r}")
+    version = lists_core.observed_version(_run(ctx, lists_core.fetch_list(login, lst["id"])))
+    if version is None:
+        _abort(f"the list {lst['name']!r} exposed no version to gate the write on")
+    return {"list": lst["name"], "listId": lst["id"], "version": version}
+
+
+@lists.command("show")
+@click.argument("list_ref")
+@click.pass_context
+def lists_show(ctx, list_ref):
+    """Show one list's detail (id, type, archived, version, item count)."""
+    login = _login(ctx)
+    emit(ctx, _run(ctx, lists_core.show_list(login, list_ref)))
+
+
+@lists.command("create")
+@click.argument("name")
+@click.option(
+    "--yes", is_flag=True, default=False, help="Required to actually create (guards live mutation)"
+)
+@click.pass_context
+def lists_create(ctx, name, yes):
+    """Create a custom list (dry-run unless --yes; verified by roster re-read)."""
+    try:
+        payload = lists_core.build_list_create_payload(name)
+    except ValueError as exc:
+        _abort(str(exc))
+    login = _login(ctx)
+    if not yes:
+        emit(
+            ctx,
+            {
+                "dry_run": True,
+                "would_create": payload["listName"],
+                "payload": payload,
+                "hint": "re-run with --yes to execute",
+            },
+        )
+        return
+    emit(ctx, _run(ctx, lists_core.create_list(login, payload["listName"])))
+
+
+@lists.command("set")
+@click.argument("list_ref")
+@click.option("--name", "new_name", default=None, help="Rename the list")
+@click.option("--archive", "archive_", is_flag=True, default=False, help="Archive the list")
+@click.option(
+    "--unarchive", "unarchive_", is_flag=True, default=False, help="Restore an archived list"
+)
+@click.option("--yes", is_flag=True, default=False, help="Required to execute")
+@click.pass_context
+def lists_set(ctx, list_ref, new_name, archive_, unarchive_, yes):
+    """Rename and/or archive/restore a whole list (dry-run unless --yes)."""
+    if archive_ and unarchive_:
+        _abort("--archive and --unarchive are exclusive")
+    archived = True if archive_ else (False if unarchive_ else None)
+    try:
+        payload = lists_core.build_list_attributes_update(new_name=new_name, archived=archived)
+    except ValueError as exc:
+        _abort(str(exc))
+    login = _login(ctx)
+    preview = _lists_list_preview(ctx, login, list_ref)
+    if not yes:
+        change = {
+            "list": preview["list"],
+            "listId": preview["listId"],
+            "version": preview["version"],
+        }
+        if new_name is not None:
+            change["would_rename"] = new_name
+        if archived is not None:
+            change["would_archive"] = archived
+        emit(
+            ctx,
+            {**change, "dry_run": True, "payload": payload, "hint": "re-run with --yes to execute"},
+        )
+        return
+    emit(
+        ctx, _run(ctx, lists_core.edit_list(login, list_ref, new_name=new_name, archived=archived))
+    )
+
+
+@lists.command("delete")
+@click.argument("list_ref")
+@click.option("--yes", is_flag=True, default=False, help="Required to execute")
+@click.pass_context
+def lists_delete(ctx, list_ref, yes):
+    """Delete a WHOLE list (items go with it; dry-run unless --yes)."""
+    login = _login(ctx)
+    preview = _lists_list_preview(ctx, login, list_ref)
+    if not yes:
+        emit(
+            ctx,
+            {
+                "dry_run": True,
+                **preview,
+                "hint": "re-run with --yes to execute",
+            },
+        )
+        return
+    emit(ctx, _run(ctx, lists_core.delete_list(login, list_ref)))
 
 
 # ──────────────────────────────────────────────────────── media

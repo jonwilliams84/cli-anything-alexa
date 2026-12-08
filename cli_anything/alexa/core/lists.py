@@ -25,6 +25,19 @@ against the ``pyalexatodo`` / ``ha-alexa-todo-lists`` clients):
   "value": v}], "itemAttributesToRemove": []}`` (check/uncheck/rename)
 * ``DELETE /alexashoppinglists/api/v2/lists/<id>/items/<itemId>?version=V``
 
+* Whole lists (list management, 0.18.0) — the app's "＋ New list / ✎ rename /
+  ⓘ archive / 🗑 delete" buttons, one level up from the items:
+
+* ``POST /alexashoppinglists/api/v2/lists`` — body ``{"listName": n,
+  "listAttributesToAggregate": [{"type": "totalActiveItemsCount"}]}`` (create)
+* ``POST /alexashoppinglists/api/v2/lists/<id>/fetch`` — body ``{"listAttributesToAggregate": ...}``
+  → ``{"listInfo": {...}, "version": V}`` (the per-list envelope a write is
+  gated on)
+* ``PUT /alexashoppinglists/api/v2/lists/<id>?version=V`` — body
+  ``{"listAttributesToUpdate": [{"type": "listName"|"listStatus", "value": v}]}``
+  (rename / archive-restore; alexapy's own ``update_list`` shape)
+* ``DELETE /alexashoppinglists/api/v2/lists/<id>?version=V`` (delete whole list)
+
 Two API traits that shape the module (both baked in below):
 
 * **Version-gated writes.** Every item carries a monotone ``version``; the
@@ -38,6 +51,12 @@ Two API traits that shape the module (both baked in below):
 
 Status words the CLI accepts: ``active`` / ``complete`` (``complete`` also
 matches ``completed``/``done``); anything else is refused BEFORE login.
+
+Whole-list notes (0.18.0): alexapy's own ``create_list``/``update_list``/
+``delete_list``/``get_list`` ride its OAuth list client; this module reuses
+the same www endpoints through ``_static_request`` — the same shape the item
+writes already use, so the surface stays symmetrical. The roster may not
+list archived lists, so pass the list id for a list you cannot see anymore.
 """
 
 from __future__ import annotations
@@ -49,6 +68,9 @@ from typing import Any
 _SUBDOMAIN = "www"
 
 _LISTS_PATH = "/alexashoppinglists/api/v2/lists/fetch"
+_LIST_CREATE_PATH = "/alexashoppinglists/api/v2/lists"
+_LIST_PATH = "/alexashoppinglists/api/v2/lists/{list_id}"
+_LIST_FETCH_PATH = "/alexashoppinglists/api/v2/lists/{list_id}/fetch"
 _ITEMS_FETCH_PATH = "/alexashoppinglists/api/v2/lists/{list_id}/items/fetch"
 _ITEMS_PATH = "/alexashoppinglists/api/v2/lists/{list_id}/items"
 _ITEM_PATH = "/alexashoppinglists/api/v2/lists/{list_id}/items/{item_id}"
@@ -248,6 +270,99 @@ def add_verify_summary(names: list[str], items: list[dict[str, Any]]) -> dict[st
         if key and key not in by_name:
             by_name[key] = row.get("status")
     return {n: by_name.get(normalize_name(n)) for n in names or []}
+
+
+def build_list_create_payload(name: str) -> dict[str, Any]:
+    """Body for the create-list POST — a ``CUSTOM`` list plus the aggregate
+    the app asks for (pure). Mirrors alexapy's own ``create_list`` shape.
+
+    Raises ``ValueError`` for a blank name — refused BEFORE any login, the
+    same pre-flight the item/status/status-word helpers do.
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("a list name is required")
+    return {
+        "listName": name.strip(),
+        "listAttributesToAggregate": [{"type": "totalActiveItemsCount"}],
+    }
+
+
+def build_list_attributes_update(
+    new_name: str | None = None, archived: bool | None = None
+) -> dict[str, Any]:
+    """Body for the whole-list PUT (rename and/or archive) (pure).
+
+    The attribute shape is alexapy's own ``update_list`` (``listName`` /
+    ``listStatus``: ``ARCHIVED``|``ACTIVE``). Raises ``ValueError`` when
+    called with nothing to change — an empty ``listAttributesToUpdate`` is
+    rejected by the API.
+    """
+    attrs: list[dict[str, str]] = []
+    if new_name is not None:
+        if not str(new_name).strip():
+            raise ValueError("a list name must be non-empty")
+        attrs.append({"type": "listName", "value": new_name})
+    if archived is not None:
+        if not isinstance(archived, bool):
+            raise ValueError("archived must be a boolean")
+        attrs.append({"type": "listStatus", "value": "ARCHIVED" if archived else "ACTIVE"})
+    if not attrs:
+        raise ValueError("nothing to change — pass new_name and/or archived")
+    return {"listAttributesToUpdate": attrs}
+
+
+def observed_version(envelope: Any) -> int | str | None:
+    """The write-gating version of a ``/<id>/fetch`` envelope (pure).
+
+    Reads the top-level ``version`` first, then ``listInfo.version``; a
+    numeric string is left a string (the API accepts both shapes). ``None``
+    when the envelope carries no version at all — a delete/edit without one
+    cannot be sent.
+    """
+    if not isinstance(envelope, dict):
+        return None
+    for source in (envelope, envelope.get("listInfo")):
+        if not isinstance(source, dict):
+            continue
+        v = source.get("version")
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, int):
+            return v
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return None
+
+
+def list_detail(envelope: Any) -> dict[str, Any] | None:
+    """Flatten a ``/<id>/fetch`` envelope into one detail row (pure).
+
+    Returns ``{id, name, type, archived, version, count}`` — ``count`` is the
+    ``totalActiveItemsCount`` aggregate when Amazon answered it (``None``
+    otherwise), ``archived`` is the ``listStatus`` read (``False`` when the
+    field is missing — unarchived is the normal shape). Junk → ``None``.
+    """
+    if not isinstance(envelope, dict):
+        return None
+    info = envelope.get("listInfo")
+    if not isinstance(info, dict) or not (info.get("listId") or "").strip():
+        return None
+    row = list_rows({"listInfoList": [info]})[0]
+    status = (info.get("listStatus") or "ACTIVE").strip().upper()
+    count = None
+    for source in (envelope, info):
+        if isinstance(source, dict) and isinstance(source.get("totalActiveItemsCount"), int):
+            count = source["totalActiveItemsCount"]
+            break
+    row.update(
+        {
+            "archived": status == "ARCHIVED",
+            "status": status.lower(),
+            "count": count,
+            "version": observed_version(envelope),
+        }
+    )
+    return row
 
 
 # ── network (AlexaAPI._static_request on the www host) ─────────────────────
@@ -480,3 +595,118 @@ async def remove_item(login, list_ref: str, item_ref: str) -> dict[str, Any]:
         raise ValueError(f"no item matching {item_ref!r} in {lst['name']!r}")
     out = await delete_item(login, lst["id"], item["id"], item["version"])
     return {"list": lst["name"], "listId": lst["id"], "item": item["name"], **out}
+
+
+# ── whole-list management (create / show / edit / delete, 0.18.0) ──────────
+
+
+async def fetch_list(login, list_id: str) -> dict[str, Any]:
+    """Raw ``/<id>/fetch`` envelope — current version + aggregates, verbatim."""
+    return await _list_request(
+        login,
+        "post",
+        _LIST_FETCH_PATH.format(list_id=list_id),
+        data={"listAttributesToAggregate": [{"type": "totalActiveItemsCount"}]},
+    )
+
+
+async def show_list(login, list_ref: str) -> dict[str, Any]:
+    """Resolve the list, read its fetch envelope, flatten to a detail row."""
+    rows = list_rows(await fetch_lists(login))
+    lst = find_list(rows, list_ref)
+    if not lst:
+        raise ValueError(f"no Alexa list matching {list_ref!r}")
+    detail = list_detail(await fetch_list(login, lst["id"]))
+    if detail is None:
+        raise RuntimeError(f"the lists API returned no listInfo for {lst['name']!r}")
+    return {"list": detail["name"], "listId": detail["id"], **detail}
+
+
+def _verify_name_in_roster(name: str, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Find a freshly-created list in a roster re-read (pure-ish lookup).
+
+    Deliberately NOT :func:`find_list`: a duplicate name must never raise
+    here — the roster is only being scanned for evidence of the create.
+    """
+    target = normalize_name(name)
+    return next((r for r in rows or [] if normalize_name(r.get("name")) == target), None)
+
+
+async def create_list(login, name: str) -> dict[str, Any]:
+    """Create a custom list; verified by re-reading the roster.
+
+    The create answers no useful body, so — like the item writes — the truth
+    is a re-read: ``verified`` is ``True`` when the roster now lists it,
+    ``None`` when Amazon has it but the roster has not caught up yet.
+    Deliberately never ``False`` (the app itself shows the list immediately).
+    """
+    payload = build_list_create_payload(name)
+    await _list_request(login, "post", _LIST_CREATE_PATH, data=payload)
+    seen = _verify_name_in_roster(payload["listName"], list_rows(await fetch_lists(login)))
+    return {
+        "created": payload["listName"],
+        "verified": True if seen else None,
+        "list": (seen or {}).get("name"),
+        "listId": (seen or {}).get("id"),
+    }
+
+
+async def edit_list(
+    login, list_ref: str, new_name: str | None = None, archived: bool | None = None
+) -> dict[str, Any]:
+    """Rename and/or archive-restore a whole list — version read fresh.
+
+    Verified by a fresh ``/<id>/fetch`` re-read with the harness-wide
+    three-valued ``ok``: ``True`` Amazon kept it, ``False`` it holds
+    something else, ``None`` the re-read could not produce a detail row.
+    """
+    payload = build_list_attributes_update(new_name=new_name, archived=archived)
+    rows = list_rows(await fetch_lists(login))
+    lst = find_list(rows, list_ref)
+    if not lst:
+        raise ValueError(f"no Alexa list matching {list_ref!r}")
+    version = observed_version(await fetch_list(login, lst["id"]))
+    if version is None:
+        raise RuntimeError(f"the list {lst['name']!r} exposed no version to gate the edit on")
+    await _list_request(
+        login,
+        "put",
+        _LIST_PATH.format(list_id=lst["id"]),
+        data=payload,
+        query={"version": version},
+    )
+    fresh = list_detail(await fetch_list(login, lst["id"]))
+    ok: bool | None = None
+    if fresh is not None:
+        ok = True
+        if new_name is not None:
+            ok = ok and normalize_name(fresh["name"]) == normalize_name(new_name)
+        if archived is not None:
+            ok = ok and fresh["archived"] == archived
+    return {"list": lst["name"], "listId": lst["id"], "version": version, "ok": ok, "row": fresh}
+
+
+async def delete_list(login, list_ref: str) -> dict[str, Any]:
+    """Delete a whole list — version read fresh, verified by absence.
+
+    The re-read here is the ROSTER (an archived id may fail its own fetch
+    after deletion); ``verified`` is ``True`` when the list no longer
+    appears, ``False`` when Amazon still lists it.
+    """
+    rows = list_rows(await fetch_lists(login))
+    lst = find_list(rows, list_ref)
+    if not lst:
+        raise ValueError(f"no Alexa list matching {list_ref!r}")
+    version = observed_version(await fetch_list(login, lst["id"]))
+    if version is None:
+        raise RuntimeError(f"the list {lst['name']!r} exposed no version to gate the write on")
+    await _list_request(
+        login,
+        "delete",
+        _LIST_PATH.format(list_id=lst["id"]),
+        data={},
+        query={"version": version},
+    )
+    rows = list_rows(await fetch_lists(login))
+    gone = all(r.get("id") != lst["id"] for r in rows)
+    return {"list": lst["name"], "listId": lst["id"], "deleted": True, "verified": gone}

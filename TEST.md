@@ -9,18 +9,53 @@ python -m pytest tests --cov=cli_anything --cov-fail-under=87 -q --durations=10 
   && bandit -r cli_anything/ -ll -x '*/tests/*,*/test_*.py,*/conftest.py'
 ```
 
-## Current state (after 0.17.0 refine, 2026-11-28)
+## Current state (after 0.18.0 refine, 2026-12-08)
 
-- **2061 tests pass**, 0 failures, in ~13 s (no live account, no network —
+- **2111 tests pass**, 0 failures, in ~13 s (no live account, no network —
   alexapy is mocked; the push-event websocket is driven by a fake
   `WebsocketEchoClient`, pure logic without it).
-- Coverage **97.3%** (gate: ≥87%). The 0.13.0 **push-event stream** wiring —
+- Coverage **97.4%** (gate: ≥87%). The 0.13.0 **push-event stream** wiring —
   `core/events.py` plus its `events status` / `events listen` CLI surface —
   is covered by `test_events.py` + `test_cli_events_paths.py` (module **96%**
   +); the CLI layer (`alexa_cli.py`) ~95%, the REPL skin ~97%,
   `core/enroll.py` (0.15.0) **95%**, `core/equalizer.py` (0.16.0) **~100%**,
-  `core/sounds.py` (0.17.0) **100%**.
+  `core/sounds.py` (0.17.0) **100%**, `core/lists.py` (0.18.0) **97%**.
 - Lint (`ruff check`), format (`ruff format --check`) and bandit (-ll): clean.
+
+## Added in 0.18.0 — whole-list management: `lists show` / `create` / `set` / `delete`
+
+alexapy wraps the **list-level** surface — `create_list` (a new CUSTOM list),
+`get_list` (the per-list envelope), `update_list` (rename + archive/restore)
+and `delete_list` — but the harness only drove it one level down, on ITEMS
+(add/check/rename/remove). 0.18.0 wires all four into `core/lists.py`'s
+existing www-host client as:
+
+* `lists show <list>` — the detail read: type, archived flag, current
+  version, active-item count;
+* `lists create <name>` — POST, verified by a fresh roster read (`verified:
+  true` when Amazon lists it, `null` when the roster has not caught up —
+  never a premature `false`);
+* `lists set <list> --name <new> --archive/--unarchive` — the version-gated
+  PUT, verified by re-read with the three-valued `ok`;
+* `lists delete <list>` — the version-gated DELETE, verified by absence from
+  a fresh roster.
+
+The list edits are version-gated exactly like the items: the version comes
+from a fresh `/<id>/fetch` read (never a cached row), the dry-run preview pins
+it, and a versionless envelope refuses BEFORE the write.
+
+New pure helpers in `core/lists.py`: `build_list_create_payload`,
+`build_list_attributes_update`, `observed_version`, `list_detail`
+(and the never-raising `_verify_name_in_roster` for create-verify).
+Tests: `tests/test_lists.py` (+23 unit tests), `tests/test_cli_lists_paths.py`
+(+12 CLI contracts — preview/act for each command, blank-name refused before
+login, exclusive `--archive/--unarchive`, unknown list, versionless-refused)
+and `tests/test_lists_workflow.py` (+5 workflow tests against the extended
+state-machine fake — full create → show → rename → archive → delete
+lifecycle, stale versions refused by the gate, items surviving a list rename,
+and a CLI E2E driving the real Click command tree against the fake).
+Suite: 2061 → **2111** pass; coverage 97.3% → **97.4%** (gate unchanged ≥87%).
+`core/lists.py` stays at **97%**.
 
 ## Added in 0.17.0 — `echos sounds` / `echos set-default-sound` (per-Echo alarm/timer sounds)
 
@@ -317,18 +352,32 @@ verbatim into `apply_update`/`create_notification` (the dry-run and the
   subdomain** every lists call must ride, path/limit/`nextToken` shapes,
   pagination clamping, non-JSON/missing-response errors, and every write's
   payload + version gating + verify semantics (`ok` True/False/None,
-  `verified` from absence).
+  `verified` from absence). The 0.18.0 whole-list half is here too:
+  `build_list_create_payload` / `build_list_attributes_update` /
+  `observed_version` / `list_detail`, plus `show_list` / `create_list` /
+  `edit_list` / `delete_list` wrappers (route fakes for the create and
+  `/<id>/fetch` envelopes).
 - `tests/test_cli_lists_paths.py` — every `lists` command's observable
   contract: reads, dry-run previews (list id + item id + **the version the
   `--yes` run will send** + payload), `--yes` execute paths (which core
   coroutine, with which args), `--status` validation **before** login, and
-  unknown list/item refusals.
+  unknown list/item refusals. 0.18.0: `lists show` / `create` / `set` /
+  `delete` paths — blank name refused before login, exclusive
+  `--archive/--unarchive`, nothing-to-change refusal, versionless-envelope
+  refusal, and the create preview sending **zero** reads.
 - `tests/test_lists_workflow.py` — multi-command workflows against a
   state-machine fake of the v2 lists API: the add → items → check → rename →
   remove round-trip, **stale-version refusal** (a concurrent edit bumps the
   version; the API answers non-JSON and the module raises), ambiguous list
   names never writing, pagination across pages, and the
-  "added but off page 1" verify `null`.
+  "added but off page 1" verify `null`. 0.18.0 extends the fake with the
+  whole-list routes (create / `/<id>/fetch` / version-gated PUT/DELETE,
+  including a `stale_fetches` hook that simulates a concurrent app edit
+  landing between the version read and the write) and adds the
+  create → show → rename → archive → unarchive → delete lifecycle, stale
+  gate refusals for list edits, items surviving a list rename, and a **CLI
+  E2E** driving the real Click command tree (preview pinned versions, then
+  the `--yes` act) against the same fake.
 
 ## Not covered (known gaps)
 
