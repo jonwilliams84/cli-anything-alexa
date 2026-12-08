@@ -2,7 +2,52 @@
 
 ## [0.18.0] — 2026-12-08
 
-- Updated `claude.md`, `readme.md`, `test.md`, `cli_anything/alexa/alexa_cli.py`, `cli_anything/alexa/core/lists.py`, `tests/test_cli_lists_paths.py` and 2 more. (11 files changed, 1122 insertions(+), 15 deletions(-))
+### Added — `lists show` / `lists create` / `lists set` / `lists delete`: whole-list management
+
+alexapy wraps the whole-list buttons of the Alexa app — create a list, rename
+it, archive/restore it, delete it — over
+`/alexashoppinglists/api/v2/lists...`, one level up from the item surface the
+harness has driven since 0.9.0, but the harness exposed none of the four
+calls. This release wires all of them into `core/lists.py` riding the same
+www host and `_static_request`-through-the-helper shape the item writes
+already use (the endpoints are alexapy's own
+`create_list`/`get_list`/`update_list`/`delete_list` forms), so the list
+surface is symmetrical end to end.
+
+* `lists show <list>` — the detail read: the per-list `/<id>/fetch` envelope
+  flattened to `{id, name, type, archived, version, count}` — the archived
+  flag from `listStatus`, `count` the `totalActiveItemsCount` aggregate when
+  Amazon answered it (`None` otherwise).
+* `lists create <name>` — a new `CUSTOM` list (POST), verified by a fresh
+  roster read: `verified: true` when the roster lists the new name, `null`
+  when it has not caught up yet — never a premature `false`.
+* `lists set <list> [--name <new>] [--archive|--unarchive]` — rename and/or
+  archive-restore a whole list (PUT). Requires exactly one change worth
+  sending (`--archive` and `--unarchive` together are refused, as is neither);
+  the write is **version-gated on a fresh read** — the version comes from the
+  `/<id>/fetch` envelope read at run time (`observed_version`: top-level
+  first, then `listInfo.version`), pinned in the dry-run preview, and a
+  versionless envelope refuses BEFORE the write. Verified by re-read with the
+  harness-wide three-valued `ok` (`True` Amazon kept it / `False` it holds
+  something else / `None` the re-read produced no detail row).
+* `lists delete <list>` — delete a WHOLE list, items and all (version-gated
+  DELETE), verified by absence from a fresh roster re-read; refused, never
+  guessed, when the list ref matches nothing.
+
+Two caveats the API imposes, both surfaced rather than hidden: an archived
+list may drop out of the roster, so pass the list **id** to
+`lists set --unarchive`; and `lists set`/`lists delete` refuse when Amazon
+exposes no version to gate the write on. All four commands follow the
+harness-wide defaults — dry-run unless `--yes`, blank/unknown refs refused
+before login, ambiguity named with the ids to pick from.
+
+No new module; the pure half (`build_list_create_payload`,
+`build_list_attributes_update`, `observed_version`, `list_detail`) lives in
+`core/lists.py`, with 27 new unit tests in `tests/test_lists.py`, 15 CLI
+contracts in `tests/test_cli_lists_paths.py` (including the read → set → read
+workflow) and the whole-list routes added to the state-machine fake in
+`tests/test_lists_workflow.py`. Suite: 2061 → **2111** pass; coverage 97.4%
+against the 87% gate. No existing command changed behavior.
 
 ## [0.17.0] — 2026-11-28
 
