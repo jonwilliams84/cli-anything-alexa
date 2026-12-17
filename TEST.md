@@ -9,9 +9,9 @@ python -m pytest tests --cov=cli_anything --cov-fail-under=87 -q --durations=10 
   && bandit -r cli_anything/ -ll -x '*/tests/*,*/test_*.py,*/conftest.py'
 ```
 
-## Current state (after 0.18.0 refine, 2026-12-08)
+## Current state (after 0.19.0 refine, 2026-12-17)
 
-- **2111 tests pass**, 0 failures, in ~13 s (no live account, no network —
+- **2167 tests pass**, 0 failures, in ~14 s (no live account, no network —
   alexapy is mocked; the push-event websocket is driven by a fake
   `WebsocketEchoClient`, pure logic without it).
 - Coverage **97.4%** (gate: ≥87%). The 0.13.0 **push-event stream** wiring —
@@ -19,8 +19,44 @@ python -m pytest tests --cov=cli_anything --cov-fail-under=87 -q --durations=10 
   is covered by `test_events.py` + `test_cli_events_paths.py` (module **96%**
   +); the CLI layer (`alexa_cli.py`) ~95%, the REPL skin ~97%,
   `core/enroll.py` (0.15.0) **95%**, `core/equalizer.py` (0.16.0) **~100%**,
-  `core/sounds.py` (0.17.0) **100%**, `core/lists.py` (0.18.0) **97%**.
+  `core/sounds.py` (0.17.0) **100%**, `core/lists.py` (0.18.0) **97%**,
+  `core/multiroom.py` (0.19.0) **99%**.
 - Lint (`ruff check`), format (`ruff format --check`) and bandit (-ll): clean.
+
+## Added in 0.19.0 — whole-home audio: `multiroom groups` / `devices` / `spaces` / `create` / `delete`
+
+Five alexapy calls that were wrapped but never harness-exposed:
+`get_multiroom_music_groups`, `get_multiroom_grouping_devices`,
+`get_multiroom_spaces`, `create_multiroom_music_group` and
+`delete_multiroom_music_group`. Wired into the new `core/multiroom.py` and
+the `multiroom` command group (the app's "Speaker Groups" screen):
+
+* `multiroom groups` — the music-group roster (id, name, member serials,
+  space; stereo pairs / home-theater clusters are excluded by alexapy);
+* `multiroom devices [--premise <id>]` — the WHA-capable speakers a group
+  can take;
+* `multiroom spaces` — the device-group spaces a create rides under;
+* `multiroom create <name> --member ×2…10 --space <space> --yes` — dry-run
+  preview by default; the executed run resolves members and space against
+  **fresh** reads, reports `created` from alexapy's own post-create re-read
+  and `ok` three-valued (`True` identified / `null` not confirmed);
+* `multiroom delete <group> --yes` — resolves against a **fresh** groups
+  read, `ok` from alexapy's verify-by-absence re-read.
+
+Local gate (no network) identical in dry-run and executed mode: blank
+name / member / space and the 2..10 member bound are refused by
+`create_plan` BEFORE login.
+
+Tests: `tests/test_multiroom.py` (+38: flattening, resolution, the local plan
+plan gate, and every wrapper against a fake `AlexaAPI`),
+`tests/test_cli_multiroom_paths.py` (+14: preview/act contracts per command,
+refusal-before-login, unknown member/space/group),
+`tests/test_multiroom_workflow.py` (+4: full spaces → devices → create →
+groups → delete → groups lifecycle against a state-machine fake,
+duplicate-name create reported `null`, double-delete refused, name/id
+resolution round-trips).
+Suite: 2111 → **2167** pass; coverage 97.4% → **97.4%** (gate unchanged
+≥87%). `core/multiroom.py` at **99%**.
 
 ## Added in 0.18.0 — whole-list management: `lists show` / `create` / `set` / `delete`
 

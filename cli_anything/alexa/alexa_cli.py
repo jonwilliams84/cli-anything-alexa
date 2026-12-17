@@ -30,6 +30,7 @@ from cli_anything.alexa.core import groups as groups_core
 from cli_anything.alexa.core import kids as kids_core
 from cli_anything.alexa.core import lists as lists_core
 from cli_anything.alexa.core import media as media_core
+from cli_anything.alexa.core import multiroom as multiroom_core
 from cli_anything.alexa.core import notifications as notifications_core
 from cli_anything.alexa.core import project
 from cli_anything.alexa.core import routines as routines_core
@@ -47,7 +48,7 @@ def _resolve_version() -> str:
     try:
         return _pkg_version("cli-anything-alexa")
     except PackageNotFoundError:
-        return "0.18.0+unknown"
+        return "0.19.0+unknown"
 
 
 __version__ = _resolve_version()
@@ -2262,6 +2263,122 @@ def groups_delete(ctx, group, yes):
         )
         return
     emit(ctx, _run(ctx, groups_core.delete_group(login, gid)))
+
+
+# ──────────────────────────────────────────────────────── multiroom (whole-home audio)
+
+
+@cli.group()
+def multiroom():
+    """Whole-home audio — multiroom music speaker groups (list / create / delete).
+
+    The "Speaker Groups" screen of the Alexa app: cluster 2-10 Echo speakers
+    into one group that plays music together, or delete one.  Distinct from
+    `groups` (the smart-home device groups / rooms surface — a music group
+    RIDES under one of those, via its `space`).
+    """
+
+
+@multiroom.command("groups")
+@click.pass_context
+def multiroom_groups(ctx):
+    """List the multiroom music groups on the account (stereo pairs excluded)."""
+    login = _login(ctx)
+    emit(ctx, _run(ctx, multiroom_core.fetch_groups(login)))
+
+
+@multiroom.command("devices")
+@click.option("--premise", default=None, help="Premises id (multi-premises accounts)")
+@click.pass_context
+def multiroom_devices(ctx, premise):
+    """List the WHA-capable Echo speakers that can join a music group."""
+    login = _login(ctx)
+    emit(ctx, _run(ctx, multiroom_core.fetch_devices(login, premise_id=premise)))
+
+
+@multiroom.command("spaces")
+@click.pass_context
+def multiroom_spaces(ctx):
+    """List the device-group spaces a new music group can ride under."""
+    login = _login(ctx)
+    emit(ctx, _run(ctx, multiroom_core.fetch_spaces(login)))
+
+
+@multiroom.command("create")
+@click.argument("name")
+@click.option(
+    "--member",
+    "members",
+    multiple=True,
+    required=True,
+    help="Speaker name or serial (repeat: --member A --member B)",
+)
+@click.option("--space", required=True, help="Device-group space id/name (`multiroom spaces`)")
+@click.option("--yes", is_flag=True, default=False, help="Required to execute")
+@click.pass_context
+def multiroom_create(ctx, name, members, space, yes):
+    """Create a music group NAME out of 2-10 --member speakers, under --space.
+
+    Nothing is sent unless --yes: the dry-run pins the exact members and
+    space verbatim.  The executed run resolves members against a fresh
+    `multiroom devices` read and the space against a fresh `multiroom spaces`
+    read, reports `created` from alexapy's own post-create re-read and `ok`
+    True only when the new group was actually identified on it.
+    """
+    # Everything that needs no network is refused locally, identically with
+    # and without --yes (blank name/member/space, 2..10 members).
+    try:
+        plan = multiroom_core.create_plan(name, list(members), space)
+    except ValueError as exc:
+        _abort(str(exc))
+    login = _login(ctx)
+    if not yes:
+        emit(
+            ctx,
+            {
+                "dry_run": True,
+                **plan,
+                "hint": "re-run with --yes to execute",
+            },
+        )
+        return
+    emit(
+        ctx,
+        _run(
+            ctx,
+            multiroom_core.create_multiroom_group(
+                login, plan["name"], plan["members"], plan["space"]
+            ),
+        ),
+    )
+
+
+@multiroom.command("delete")
+@click.argument("group")
+@click.option("--yes", is_flag=True, default=False, help="Required to execute")
+@click.pass_context
+def multiroom_delete(ctx, group, yes):
+    """Delete a multiroom music group (id or name; dry-run unless --yes).
+
+    alexapy's delete carries the whole group record (as the app's Lemur API
+    expects) and verifies by re-read — `ok` is true only when the group is
+    gone.  Stereo pairs and home-theater clusters are not music groups and
+    cannot be deleted here (Amazon excludes them from the read).
+    """
+    if not (group or "").strip():
+        _abort("a group is required — `multiroom groups` lists them")
+    login = _login(ctx)
+    if not yes:
+        emit(
+            ctx,
+            {
+                "dry_run": True,
+                "group": group,
+                "hint": "re-run with --yes to execute",
+            },
+        )
+        return
+    emit(ctx, _run(ctx, multiroom_core.delete_multiroom_group(login, group)))
 
 
 # ──────────────────────────────────────────────────────── routines

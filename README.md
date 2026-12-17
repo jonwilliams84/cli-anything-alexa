@@ -1,7 +1,8 @@
 # cli-anything-alexa
 
 Manage **Amazon Alexa** from the command line — smart-home appliances, groups
-(rooms), routines, alarms/timers/reminders, announcements and do-not-disturb —
+(rooms), multiroom music groups, routines, alarms/timers/reminders,
+announcements and do-not-disturb —
 built on the unofficial Alexa web API (the same private endpoints the Alexa app
 uses) via the [`alexapy`](https://pypi.org/project/alexapy/) library.
 
@@ -273,6 +274,11 @@ Every command supports a global `--json` flag for clean machine-readable output.
 | `groups remove <group> [--entity ... \| --endpoint ... \| --device ... \| --child-group ...]` | Remove members / child groups from a group by name/id (`--yes`) |
 | `groups set <group> [--entity ... \| --endpoint ... \| --device ... \| --child-group ...]` | Replace a group's entire member + child-group set (`--yes`) |
 | `groups delete <group>` | Delete a device-group by name/id (`--yes` to execute) |
+| `multiroom groups` | List the **multiroom music groups** (whole-home audio; stereo pairs/home theater excluded) |
+| `multiroom devices [--premise <id>]` | List the WHA-capable Echo speakers that can join a music group |
+| `multiroom spaces` | List the device-group spaces a new music group rides under (`spaceId` + name) |
+| `multiroom create <name> --member <echo> --member <echo> ... --space <space>` | Create a music group of 2-10 speakers (names or serials; `--yes` to execute; verified by re-read) |
+| `multiroom delete <group>` | Delete a music group by name/id (`--yes` to execute; verified by absence) |
 | `routines list` | List Alexa routines (behaviors) with trigger utterance + action-target summary |
 | `routines run <name\|id>` | Trigger a routine via `behaviors/preview` (`--yes` to execute) |
 | `notifications list` | List alarms / timers / reminders |
@@ -317,6 +323,32 @@ Every command supports a global `--json` flag for clean machine-readable output.
 | `events status` | Report the push-event stream's readiness WITHOUT opening a socket: the account's websocket URL and whether the saved session has the device-signing key (`mac_dms`) the stream needs |
 | `events listen [--timeout S] [--max-events N] [--service ...] [--channel ...] [--contains ...]` | Watch the live push-event stream (read-only — no `--yes` needed): device events as they happen, collected until the timeout / cap / peer close, always disconnecting; filters are client-side |
 | `repl` | Interactive shell (default when no subcommand) |
+
+### Multiroom music groups (whole-home audio)
+
+`multiroom` is the app's "Speaker Groups" screen: cluster 2-10 Echo speakers
+into one group that plays music *together* (`music everywhere`), or delete
+one. Distinct from `groups` (smart-home device groups / rooms) — a music
+group **rides under** one of those, via its `spaceId`:
+
+```bash
+cli-anything-alexa multiroom devices          # the WHA-capable speakers
+cli-anything-alexa multiroom spaces           # device-group spaces a group can ride
+cli-anything-alexa multiroom create "Everywhere" \
+    --member Kitchen --member Study --member Garage --space Downstairs   # preview
+cli-anything-alexa multiroom create "Everywhere" \
+    --member Kitchen --member Study --member Garage --space Downstairs --yes
+cli-anything-alexa multiroom groups           # list (id, name, member serials, space)
+cli-anything-alexa multiroom delete Everywhere --yes               # verified by absence
+```
+
+Nothing is sent unless `--yes`. The dry-run pins the exact members and space
+verbatim; the executed run resolves members against a **fresh** devices read
+and the space against a fresh spaces read (never a cached roster), reports
+`created` from alexapy's own post-create re-read, and `ok` is `True` only
+when the new group was actually identified on it (`null` when Amazon can't
+confirm — a refusal is never reported as success). The delete reports `ok`
+from alexapy's verify-by-absence re-read.
 
 ### Prune housekeeping
 
