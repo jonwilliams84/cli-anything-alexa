@@ -365,3 +365,30 @@ def test_import_pickle_traversal_stays_in_config_dir(tmp_path):
     assert dest.resolve().relative_to(config_dir.resolve()) is not None
     assert dest.exists()
     assert dest.parent == config_dir
+
+
+def test_import_pickle_escape_guard_chains_cause(monkeypatch, tmp_path):
+    """The containment guard's AlexaSessionError must chain the ValueError.
+
+    The guard is defence-in-depth — ``cookie_filename`` sanitises today, so
+    the branch is unreachable through the public API — hence the simulated
+    sanitiser regression it exists for. The user-facing message is unchanged
+    (the CLI aborts on ``str(exc)``); the fix only restores the ``__cause__``
+    chain (ruff B904), so the underlying ValueError stays diagnosable.
+    """
+    storage = tmp_path / ".storage"
+    storage.mkdir()
+    src = storage / "ha.pickle"
+    src.write_bytes(b"cookie")
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    monkeypatch.setattr(session, "cookie_filename", lambda email: "../evil.pickle")
+    with pytest.raises(session.AlexaSessionError) as excinfo:
+        session.import_pickle(str(src), "you@example.com", config_dir=config_dir)
+    dest = config_dir / "../evil.pickle"
+    assert str(excinfo.value) == (
+        f"resolved cookie path escapes the config dir: {dest}"
+    )
+    assert isinstance(excinfo.value.__cause__, ValueError)
+    # The guard fired BEFORE the copy: nothing landed outside the config dir.
+    assert not (tmp_path / "evil.pickle").exists()
