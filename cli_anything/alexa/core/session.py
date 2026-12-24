@@ -322,8 +322,8 @@ def import_pickle(
     # config dir (guards against any future path-traversal in the email).
     try:
         dest.resolve().relative_to(config_dir.resolve())
-    except ValueError:
-        raise AlexaSessionError(f"resolved cookie path escapes the config dir: {dest}")
+    except ValueError as exc:
+        raise AlexaSessionError(f"resolved cookie path escapes the config dir: {dest}") from exc
     shutil.copy2(src_path, dest)
     try:
         os.chmod(dest, 0o600)

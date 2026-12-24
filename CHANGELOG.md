@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.19.1] — 2026-12-24
+
+### Fixed
+
+- Findings from the harness audit (exception chaining).
+
 ## [0.19.0] — 2026-12-17
 
 ### Added — `multiroom groups` / `multiroom devices` / `multiroom spaces` / `multiroom create` / `multiroom delete`: whole-home audio (multiroom music groups)
