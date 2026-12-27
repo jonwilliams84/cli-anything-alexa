@@ -254,6 +254,8 @@ Every command supports a global `--json` flag for clean machine-readable output.
 | `echos disconnect [--device ...]` | Disconnect **every** bluetooth sink from an Echo (`--yes` to execute) |
 | `echos wake-words` | Show the configured wake word per Echo |
 | `echos wake-word [<device>]` | Show ONE Echo's wake word (default: first online) |
+| `echos wake-word-catalog [<device>]` | The wake words an Echo supports **in its locale** (`/api/wake-words-locale`); the configured word marked |
+| `echos set-wake-word <device> <word>` | Set an Echo's wake word — matched case-insensitively against that catalog (`--yes` to execute; verified by re-read) |
 | `echos dnd` | Read the current do-not-disturb state of every Echo |
 | `echos preferences [<device>]` | Per-Echo preferences: **timezone**, locale, temperature/distance units, postal code |
 | `echos wifi [<device>]` | One Echo's wifi details (SSID, signal, security, MAC/IP) |
@@ -661,6 +663,8 @@ cli-anything-alexa echos bluetooth --json     # paired phones/laptops, account-w
 cli-anything-alexa echos pairings "Kitchen Echo"   # one Echo, with the addresses
 cli-anything-alexa echos wake-words           # ALEXA / ECHO / COMPUTER per device
 cli-anything-alexa echos wake-word "Kitchen Echo"  # one Echo's wake word
+cli-anything-alexa echos wake-word-catalog "Kitchen Echo"  # the words THIS Echo accepts
+cli-anything-alexa echos set-wake-word "Kitchen Echo" computer --yes  # change it
 cli-anything-alexa echos dnd                  # current DND state (the `dnd` command writes it)
 ```
 
@@ -732,6 +736,27 @@ cli-anything-alexa echos sounds --json
 cli-anything-alexa echos sounds "Kitchen Echo" --json
 cli-anything-alexa echos set-default-sound "Kitchen Echo" bd0001 --yes
 cli-anything-alexa echos set-default-sound "Kitchen Echo" "Bell" --type timer --yes
+```
+
+**Wake word.** The words an Echo answers to ("Alexa", "Echo", "Amazon",
+"Computer", …) are **per-device** and depend on the model *and* its current
+locale — `echos wake-word-catalog` reads the words THIS Echo actually
+accepts (`/api/wake-words-locale`; one summary row per Echo by default, the
+full word list with the configured word marked `current: true` when you name
+a device). `echos set-wake-word` writes one device: WORD is matched
+case-insensitively against that fresh catalog (a word the device's locale
+does not support is refused, never sent — `sent: false` with Amazon
+answering nothing is not a reportable state), so it is validated against the
+device's own catalog the same way sound ids are resolved against the sound
+catalog. Amazon's put is answered by alexapy's own re-read, and the CLI adds
+a one-shot uncached read of its own so `ok` is three-valued (`true` agreement
+/ `false` differs / `null` could-not-check). Preview by default; `--yes` to
+execute.
+
+```bash
+cli-anything-alexa echos wake-word-catalog --json
+cli-anything-alexa echos wake-word-catalog "Kitchen Echo"
+cli-anything-alexa echos set-wake-word "Kitchen Echo" computer --yes
 ```
 
 **Per-appliance detail.** `devices capabilities` reads alexapy's own GraphQL

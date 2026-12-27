@@ -48,7 +48,7 @@ def _resolve_version() -> str:
     try:
         return _pkg_version("cli-anything-alexa")
     except PackageNotFoundError:
-        return "0.19.0+unknown"
+        return "0.20.0+unknown"
 
 
 __version__ = _resolve_version()
@@ -1685,6 +1685,56 @@ def echos_wake_word(ctx, device):
     """
     login = _login(ctx)
     emit(ctx, _run(ctx, devices_meta_core.fetch_wake_word(login, device)))
+
+
+@echos.command("wake-word-catalog")
+@click.argument("device", required=False)
+@click.pass_context
+def echos_wake_word_catalog(ctx, device):
+    """Show the wake words an Echo supports in its current locale.
+
+    The words a `set-wake-word` write may take — Amazon's answer depends on
+    the device model AND its locale, so the catalog is only knowable from a
+    live read.  The whole roster by default (one catalog read per Echo); name
+    a device (or serial) for its full word list, the configured word marked
+    `current: true`.
+    """
+    login = _login(ctx)
+    emit(ctx, _run(ctx, devices_meta_core.fetch_wake_word_catalog(login, device)))
+
+
+@echos.command("set-wake-word")
+@click.argument("device")
+@click.argument("word")
+@click.option("--yes", is_flag=True, default=False, help="Required to execute")
+@click.pass_context
+def echos_set_wake_word(ctx, device, word, yes):
+    """Set the wake word on DEVICE to WORD (`--yes` to execute).
+
+    WORD is matched case-insensitively against the words the device
+    actually supports in its locale — see them with
+    `echos wake-word-catalog DEVICE`.  The change is verified by re-read.
+    """
+    # Refuse a blank word before touching the network, identically with and
+    # without --yes (the harness-wide rule); a word the device's locale does
+    # not support is refused after the fresh catalog read, by the core.
+    try:
+        preview = devices_meta_core.normalize_wake_word(word)
+    except ValueError as exc:
+        _abort(str(exc))
+    login = _login(ctx)
+    if not yes:
+        emit(
+            ctx,
+            {
+                "dry_run": True,
+                "device": device,
+                "wakeWord": preview,
+                "hint": "re-run with --yes to execute",
+            },
+        )
+        return
+    emit(ctx, _run(ctx, devices_meta_core.set_wake_word(login, device, word)))
 
 
 @echos.command("background")
