@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.20.0] — 2026-12-27
+
+### Added — `echos wake-word-catalog` / `echos set-wake-word`: the wake-word write
+
+The one Echo setting everybody argues about — the word the speaker answers
+to — was the only device setting the harness could read but not change.
+Alexapy wraps both halves (`get_available_wake_words`, the per-Echo and
+per-locale catalog behind `/api/wake-words-locale`; `set_wake_word`, the
+write) and neither was exposed. Both now are, wired into the existing
+`core/devices_meta.py`, matching the equalizer / sounds /
+
+notification-volume write surfaces:
+
+* **`echos wake-word-catalog [<device>]`** — the read: the wake words an
+  Echo supports in its CURRENT locale (a device model *and* locale answer —
+  the roster summary by default, the full word list with the configured word
+  marked `current: true` when a device is named). A device record missing
+  `softwareVersion` cannot be asked and shows `words: None` rather than
+  disappearing — visible, never silently dropped.
+* **`echos set-wake-word <device> <word>`** — the write, dry-run by default
+  (`--yes` to execute). WORD is matched case-insensitively against a **fresh**
+  catalog read — the words are only knowable from the device's own locale,
+  never a cached roster, the same freshness rule the sound-catalog write
+  applies — and an unsupported word is refused BEFORE anything is sent.
+  alexapy's own write re-reads internally and answers a plain bool; the CLI
+  adds a one-shot **uncached** re-read so `ok` is three-valued: `true` when
+  Amazon holds the new word, `false` when it still holds the old one, `null`
+  when the verify read answered nothing — never a quiet pass.
+* Blank words are refused locally, before login, identically with and
+  without `--yes`.
+
+Why it matters: `echos wake-words` / `wake-word` could show the wake word
+since 0.5, but changing it still meant opening the Alexa app. Now the whole
+read → catalog → set → confirm loop is one command family, verified the same
+way every other write in this harness is.
+
+Tests: `tests/test_wake_word.py` (+32) and
+`tests/test_cli_wake_word_paths.py` (+10, incl. the workflow). Suite 2167 →
+2210 pass; coverage 97.4% → 97.5%.
+
+Docs: README command table + a **Wake word** section, TEST.md, CLAUDE.md.
+
 ## [0.19.1] — 2026-12-24
 
 ### Fixed

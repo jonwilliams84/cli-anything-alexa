@@ -523,3 +523,251 @@ async def set_notification_volume(login, target: str, level: float | int | str) 
         "observed": observed,
         "ok": None if observed is None else observed == data["volumeLevel"],
     }
+
+
+# ──────────────────────────────────────────────── wake-word write (0.20.0)
+
+
+def normalize_wake_word(word: Any) -> str:
+    """A CLI wake word → the upper-case form Amazon stores (pure).
+
+    Amazon's ``wakeWord`` field — and the PUT alexapy's ``set_wake_word``
+    sends — carries the upper-case word ("ALEXA", "ECHO", "COMPUTER", …),
+    while the reads answer lower case, so write input is normalised here:
+    trimmed and upper-cased.  A blank value is refused with a caller-facing
+    message; the CLI surfaces it verbatim, before login, per the
+    harness-wide rule.
+    """
+    cleaned = (word if isinstance(word, str) else "").strip()
+    if not cleaned:
+        raise ValueError("a wake word is required")
+    return cleaned.upper()
+
+
+def resolve_wake_word(word: str, catalog: Any) -> str:
+    """Match a wake word against ONE Echo's FRESH catalog (pure).
+
+    The words a device accepts depend on its model and current locale, so
+    they are only knowable from a live ``get_available_wake_words`` read —
+    never a cached roster (the same freshness rule the sound-catalog write
+    applies to sound ids).  Matching is case-insensitive and trimmed; the
+    catalog's own spelling is returned.  An unreadable catalog (``None``) is
+    refused — writing a word Amazon might not keep is worse than writing
+    nothing — and an unknown word lists the words the device actually
+    supports.
+    """
+    if catalog is None:
+        raise ValueError("the wake-word catalog could not be read for this device")
+    words = (
+        [w.strip() for w in catalog if isinstance(w, str) and w.strip()]
+        if isinstance(catalog, list)
+        else []
+    )
+    wanted = normalize_wake_word(word)
+    matches = [w.upper() for w in words if w.upper() == wanted]
+    if not matches:
+        raise ValueError(
+            f"wake word {wanted!r} is not supported by this device"
+            + (f" — supported: {', '.join(sorted(set(words)))}" if words else "")
+        )
+    return matches[0]
+
+
+def observed_wake_word(payload: Any, serial: str | None) -> str | None:
+    """One Echo's wake word as Amazon holds it NOW (pure).
+
+    The word is kept **verbatim** — the same lower-case form alexapy's read
+    answers, so a catalog row and a wake-word read of the same device speak
+    alike; the case-insensitive folding lives in :func:`verify_wake_word`.
+    ``None`` when the serial has no entry in the fresh read — the verify's
+    "could not check" answer, never a quiet pass (the same three-valued
+    semantics the notification-volume / sounds verifies use).
+    """
+    if not serial:
+        return None
+    for entry in _unwrap(payload, "wakeWords"):
+        if entry.get("deviceSerialNumber") == serial:
+            word = entry.get("wakeWord")
+            if isinstance(word, str) and word.strip():
+                return word.strip()
+            return None
+    return None
+
+
+def verify_wake_word(wanted: str, observed: Any) -> bool | None:
+    """Three-valued verify: did Amazon keep the wake word we asked for? (pure)
+
+    ``True`` when the re-read word equals the request (case-insensitively —
+    alexapy hands lower-case words back); ``False`` when it differs;
+    ``None`` when the verify read answered nothing — never a silent
+    ``False``, never a quiet pass.
+    """
+    if not isinstance(observed, str) or not observed.strip():
+        return None
+    return observed.strip().upper() == normalize_wake_word(wanted)
+
+
+def _wake_unaddressable(record: dict[str, Any]) -> list[str]:
+    """Names of the fields the wake-word reads need that the record lacks (pure)."""
+    return [
+        label
+        for label, value in (
+            ("serialNumber", record.get("serialNumber")),
+            ("deviceType", record.get("deviceType")),
+            ("softwareVersion", record.get("softwareVersion")),
+        )
+        if not value
+    ]
+
+
+def wake_word_catalog_rows(
+    words: Any,
+    *,
+    device: str | None,
+    serial: str | None,
+    current: Any = None,
+) -> list[dict[str, Any]]:
+    """ONE Echo's catalog as display rows, the configured word marked (pure)."""
+    now = current.strip().upper() if isinstance(current, str) and current.strip() else None
+    out: list[dict[str, Any]] = []
+    for w in words if isinstance(words, list) else []:
+        if isinstance(w, str) and w.strip():
+            out.append(
+                {
+                    "device": device,
+                    "serial": serial,
+                    "wakeWord": w.strip().upper(),
+                    "current": bool(now and w.strip().upper() == now),
+                }
+            )
+    return out
+
+
+def wake_word_detail(record: dict[str, Any], words: Any, current: Any) -> dict[str, Any]:
+    """One Echo's catalog + current word (pure).
+
+    ``words`` is ``None`` when Amazon answered nothing for the device —
+    "could not read" is not the same answer as "no words" (the same rule the
+    equalizer roster's ``None`` bands follow), so the envelope keeps it
+    rather than flattening to an empty list.
+    """
+    name = record.get("accountName") or record.get("serialNumber")
+    return {
+        "device": name,
+        "serial": record.get("serialNumber"),
+        "deviceType": record.get("deviceType"),
+        "wakeWord": current,
+        # "could not read" is not the same answer as "no words" — a ``None``
+        # catalog is kept, never flattened to an empty list.
+        "words": (
+            None
+            if words is None
+            else wake_word_catalog_rows(
+                words, device=name, serial=record.get("serialNumber"), current=current
+            )
+        ),
+    }
+
+
+def wake_word_summary_row(record: dict[str, Any], words: Any, current: Any) -> dict[str, Any]:
+    """One Echo's roster summary row (pure)."""
+    return {
+        "device": record.get("accountName") or record.get("serialNumber"),
+        "serial": record.get("serialNumber"),
+        "words": len(words) if words else None,
+        "wakeWord": current,
+    }
+
+
+async def fetch_wake_word_catalog(
+    login, target: str | None = None
+) -> list[dict[str, Any]] | dict[str, Any]:
+    """The wake words an Echo supports in its CURRENT locale (read).
+
+    ``/api/wake-words-locale`` — alexapy's ``get_available_wake_words``, a
+    *static* call riding on the device record's ``serialNumber`` /
+    ``deviceType`` / ``softwareVersion`` like the sounds and equalizer
+    reads; a record missing any of them shows ``words: None`` rather than
+    disappearing.  The whole roster by default (one catalog read per Echo);
+    name a device (or serial) for its full word list, the configured word
+    marked ``current``.
+    """
+    from alexapy import AlexaAPI
+
+    record_list = await fetch_devices(login)
+    if target:
+        record = resolve_notification_target(record_list, target)
+        words = None
+        if not _wake_unaddressable(record):
+            words = await AlexaAPI.get_available_wake_words(
+                login,
+                record["serialNumber"],
+                record["deviceType"],
+                record["softwareVersion"],
+            )
+        current = observed_wake_word(
+            await AlexaAPI.get_wake_words(login), record.get("serialNumber")
+        )
+        return wake_word_detail(record, words, current)
+    roster = await AlexaAPI.get_wake_words(login)
+    out: list[dict[str, Any]] = []
+    for record in record_list:
+        words = None
+        if not _wake_unaddressable(record):
+            words = await AlexaAPI.get_available_wake_words(
+                login,
+                record["serialNumber"],
+                record["deviceType"],
+                record["softwareVersion"],
+            )
+        out.append(
+            wake_word_summary_row(
+                record, words, observed_wake_word(roster, record.get("serialNumber"))
+            )
+        )
+    return out
+
+
+async def set_wake_word(login, target: str, word: str) -> dict[str, Any]:
+    """Set ONE Echo's wake word, then verify by re-read.
+
+    alexapy's ``set_wake_word`` already verifies by re-read internally (it
+    polls the uncached roster for the new word) and answers ``True``/``False``
+    on that; the harness adds its own one-shot re-read so ``ok`` is
+    three-valued off what Amazon holds at the moment of the check:
+    ``True`` when the observed word equals the request, ``False`` when it
+    differs, ``None`` (could not check) when the verify read answered
+    nothing — the same three-valued verify the sounds / notification-volume
+    writes use.  The word is resolved against a **fresh** per-device catalog
+    read before anything is sent: a word the device does not support in its
+    locale is refused, never sent.
+    """
+    from alexapy import AlexaAPI
+
+    requested = normalize_wake_word(word)
+    record = resolve_notification_target(await fetch_devices(login), target)
+    serial = record["serialNumber"]
+    unaddressable = _wake_unaddressable(record)
+    if unaddressable:
+        raise ValueError(
+            "cannot set a wake word on "
+            f"{record.get('accountName') or serial!r}: the device record has no "
+            f"{', '.join(unaddressable)} — the wake-word catalog read needs every one of "
+            "them; re-run `echos list` and pick a device Amazon knows"
+        )
+    wanted = resolve_wake_word(
+        requested,
+        await AlexaAPI.get_available_wake_words(
+            login, serial, record["deviceType"], record["softwareVersion"]
+        ),
+    )
+    sent = await AlexaAPI.set_wake_word(login, serial, wanted)
+    observed = observed_wake_word(await AlexaAPI.get_wake_words(login, cached=False), serial)
+    return {
+        "device": record.get("accountName"),
+        "serial": serial,
+        "wakeWord": wanted,
+        "sent": bool(sent),
+        "observed": observed,
+        "ok": verify_wake_word(wanted, observed),
+    }

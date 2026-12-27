@@ -9,19 +9,56 @@ python -m pytest tests --cov=cli_anything --cov-fail-under=87 -q --durations=10 
   && bandit -r cli_anything/ -ll -x '*/tests/*,*/test_*.py,*/conftest.py'
 ```
 
-## Current state (after 0.19.0 refine, 2026-12-17)
+## Current state (after 0.20.0 refine, 2026-12-27)
 
-- **2167 tests pass**, 0 failures, in ~14 s (no live account, no network —
+- **2210 tests pass**, 0 failures, in ~10 s (no live account, no network —
   alexapy is mocked; the push-event websocket is driven by a fake
   `WebsocketEchoClient`, pure logic without it).
-- Coverage **97.4%** (gate: ≥87%). The 0.13.0 **push-event stream** wiring —
+- Coverage **97.5%** (gate: ≥87%). The 0.13.0 **push-event stream** wiring —
   `core/events.py` plus its `events status` / `events listen` CLI surface —
   is covered by `test_events.py` + `test_cli_events_paths.py` (module **96%**
   +); the CLI layer (`alexa_cli.py`) ~95%, the REPL skin ~97%,
   `core/enroll.py` (0.15.0) **95%**, `core/equalizer.py` (0.16.0) **~100%**,
   `core/sounds.py` (0.17.0) **100%**, `core/lists.py` (0.18.0) **97%**,
-  `core/multiroom.py` (0.19.0) **99%**.
+  `core/multiroom.py` (0.19.0) **99%**, the wake-word write (0.20.0) **100%** of
+  `core/devices_meta.py`.
 - Lint (`ruff check`), format (`ruff format --check`) and bandit (-ll): clean.
+
+## Added in 0.20.0 — the wake-word write: `echos wake-word-catalog` / `echos set-wake-word`
+
+Two alexapy calls the harness read *around* but never wrapped:
+`get_available_wake_words` (the per-Echo, per-locale catalog behind
+`/api/wake-words-locale`) and `set_wake_word` (the write). Wired into the
+existing `core/devices_meta.py` (0.16.0's equalizer lives there too), behind
+`echos wake-word-catalog` and `echos set-wake-word`:
+
+* `echos wake-word-catalog [<device>]` — the words an Echo accepts in its
+  **current locale** (a roster summary by default; the full word list with
+  the configured word marked when a device is named). A device record
+  without `softwareVersion` cannot be asked (the call is static, riding on
+  serial + deviceType + softwareVersion) and shows `words: None` rather than
+  disappearing.
+* `echos set-wake-word <device> <word> --yes` — dry-run preview by default;
+  the executed write resolves WORD against a **fresh** catalog read (the
+  words depend on the device model *and* locale — never a cached roster, the
+  same freshness rule the sound-catalog write applies), refuses an
+  unsupported word before anything is sent, is folded case-insensitively to
+  Amazon's upper-case form, and reports `ok` three-valued: alexapy's own
+  write re-reads internally, and the CLI adds a one-shot **uncached** re-read
+  so `ok` is `true` / `false` / `null` (could not check) exactly like the
+  sounds / notification-volume verifies.
+
+Local gate identical in dry-run and executed mode: a blank word is refused
+BEFORE login (`normalize_wake_word`).
+
+Tests: `tests/test_wake_word.py` (+32: normalization, catalog resolution
+incl. unknown/unreadable refusals, the three-valued verify, roster/detail
+rows with unaskable devices kept visible, and every wrapper against a fake
+`AlexaAPI`), `tests/test_cli_wake_word_paths.py` (+10: preview/act
+contracts, refusal-before-login with and without `--yes`, the core-refusal
+path, and the catalog → set → confirm workflow).
+Suite: 2167 → **2210** pass; coverage 97.4% → **97.5%** (gate unchanged
+≥87%). `core/devices_meta.py` wake-word surface 100%.
 
 ## Added in 0.19.0 — whole-home audio: `multiroom groups` / `devices` / `spaces` / `create` / `delete`
 
